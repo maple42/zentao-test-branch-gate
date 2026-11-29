@@ -50,8 +50,11 @@ jobs:
                       and pr["base"]["repo"]["full_name"] == repo]
           if len(matching) != 1:
               raise SystemExit("Could not identify a unique current PR into test.")
-          pull = matching[0]
-          pr_number = pull["number"]
+          pr_number = matching[0]["number"]
+          pull = gh_json(f"repos/{repo}/pulls/{pr_number}")
+          if (pull["state"] != "open" or pull["base"]["ref"] != "test"
+                  or pull["head"]["sha"] != sha or pull["head"]["repo"]["full_name"] != repo):
+              raise SystemExit("PR changed before the verification request was queued.")
           run_id, attempt = str(run["id"]), str(run["run_attempt"])
 
           pages = gh_json("--paginate", "--slurp", f"repos/{repo}/pulls/{pr_number}/commits?per_page=100")
