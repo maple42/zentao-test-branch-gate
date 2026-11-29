@@ -1,0 +1,1 @@
+Re-run the automatic acceptance check after updating the trusted dispatcher.
