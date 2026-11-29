@@ -1,0 +1,100 @@
+name: Queue ZenTao verification
+
+on:
+  workflow_run:
+    workflows: [Validate ZenTao work item]
+    types: [in_progress]
+
+permissions:
+  contents: write
+  pull-requests: read
+
+jobs:
+  queue-live-verification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Queue the exact PR head and run attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          import random
+          import re
+          import subprocess
+          import time
+
+          def gh_json(*args):
+              return json.loads(subprocess.check_output(
+                  ["gh", "api", *args], encoding="utf-8"
+              ))
+
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event:
+              run = json.load(event)["workflow_run"]
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          sha = run["head_sha"]
+          branch = run["head_branch"]
+          if (run["event"] != "pull_request" or run["path"] != ".github/workflows/zentao-work-item.yml"
+                  or run["head_repository"]["full_name"] != repo or not re.fullmatch("[0-9a-f]{40}", sha)):
+              raise SystemExit("No supported isolated PR check to dispatch.")
+
+          owner = repo.split("/", 1)[0]
+          pulls = gh_json(f"repos/{repo}/pulls", "-X", "GET", "-f", "state=open",
+                          "-f", "base=test", "-f", f"head={owner}:{branch}")
+          matching = [pr for pr in pulls if pr["head"]["sha"] == sha
+                      and pr["head"]["repo"]["full_name"] == repo
+                      and pr["base"]["repo"]["full_name"] == repo]
+          if len(matching) != 1:
+              raise SystemExit("Could not identify a unique current PR into test.")
+          pull = matching[0]
+          pr_number = pull["number"]
+          run_id, attempt = str(run["id"]), str(run["run_attempt"])
+
+          pages = gh_json("--paginate", "--slurp", f"repos/{repo}/pulls/{pr_number}/commits?per_page=100")
+          commits = [commit for page in pages for commit in page]
+          if not commits or len(commits) != pull["commits"] or commits[-1]["sha"] != sha:
+              raise SystemExit("PR commit list changed before dispatch.")
+
+          prefix = r"(?<![A-Za-z0-9_-])ZenTao:[ \t]*ZT-"
+          marker = re.compile(prefix + r"(STORY|BUG):([1-9][0-9]*)(?![A-Za-z_-]|\d|\.\d)", re.I)
+          keys = set()
+          for commit in commits:
+              message = commit["commit"]["message"]
+              matches = list(marker.finditer(message))
+              if not matches or len(matches) != len(re.findall(prefix, message, re.I)):
+                  raise SystemExit("PR commit contains a missing or invalid work-item marker.")
+              keys.update(f"ZT-{match[1].upper()}:{match[2]}" for match in matches)
+          if len(keys) > 10 or any(not re.fullmatch(r"ZT-(?:STORY|BUG):[1-9][0-9]{0,8}", k) for k in keys):
+              raise SystemExit("The isolated verifier supports up to ten synthetic aliases per run.")
+
+          subject = {"repository": repo, "base": "test", "pr": pr_number, "head": sha,
+                     "run_id": run_id, "run_attempt": attempt}
+          request = {"subject": subject, "branch": branch, "keys": sorted(keys),
+                     "queued_at": run["run_started_at"]}
+          data = base64.b64encode(json.dumps(request, separators=(",", ":")).encode()).decode()
+          queue_branch = "zentao-live-verdicts"
+          path = f"repos/{repo}/contents/requests/{run_id}-{attempt}.json"
+          for _ in range(8):
+              response = subprocess.run([
+                  "gh", "api", "-X", "PUT", path, "-f", f"branch={queue_branch}", "-f",
+                  f"message=Queue isolated ZenTao check {run_id}-{attempt}", "-f", f"content={data}",
+              ], capture_output=True, encoding="utf-8", timeout=15)
+              if response.returncode == 0:
+                  print(f"Queued ZenTao verification for PR #{pr_number}, run {run_id}-{attempt}.")
+                  break
+              existing = subprocess.run(["gh", "api", f"{path}?ref={queue_branch}"],
+                                        capture_output=True, encoding="utf-8", timeout=15)
+              if existing.returncode == 0:
+                  payload = json.loads(base64.b64decode(json.loads(existing.stdout)["content"]))
+                  if payload != request:
+                      raise SystemExit("A different request already exists for this run.")
+                  print("The exact verification request already exists.")
+                  break
+              time.sleep(random.uniform(1, 3))
+          else:
+              raise SystemExit("Could not queue the verification request.")
+          PY
