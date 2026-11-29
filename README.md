@@ -2,7 +2,7 @@
 
 This public test repository contains only synthetic code and work-item IDs.
 
-The protected `test` branch requires a pull request and the `zentao-work-item` check. Each commit in the pull request must end with one Git trailer identifying a requirement or a bug.
+The protected `test` branch requires a pull request and the `zentao-work-item` check. Each commit in the pull request must contain a ZenTao work-item marker for a requirement or bug. The marker can appear anywhere in the commit message.
 
 ```
 ZenTao: ZT-STORY:1001
