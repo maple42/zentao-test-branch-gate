@@ -1,0 +1,57 @@
+name: Validate ZenTao work item
+
+on:
+  pull_request:
+    branches: [test]
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  zentao-work-item:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Validate the work item on each commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
+              pull = json.load(event_file)["pull_request"]
+
+          repository = os.environ["GITHUB_REPOSITORY"]
+          endpoint = f"repos/{repository}/pulls/{pull['number']}/commits?per_page=100"
+          pages = json.loads(subprocess.check_output(
+              ["gh", "api", "--paginate", "--slurp", endpoint], encoding="utf-8"
+          ))
+          commits = [commit for page in pages for commit in page]
+          if (not commits or len(commits) != pull["commits"]
+                  or commits[-1]["sha"] != pull["head"]["sha"]):
+              raise SystemExit("Could not verify the exact PR commit list. Retry on the latest commit.")
+
+          valid_work_item = re.compile(r"ZenTao: ZT-(STORY|BUG):[1-9][0-9]*", re.IGNORECASE)
+          invalid = []
+          for commit in commits:
+              trailers = subprocess.check_output(
+                  ["git", "-c", "trailer.separators=:", "interpret-trailers", "--parse"],
+                  input=commit["commit"]["message"], encoding="utf-8"
+              )
+              items = [line for line in trailers.splitlines()
+                       if line.partition(":")[0].casefold() == "zentao"]
+              if len(items) != 1 or not valid_work_item.fullmatch(items[0]):
+                  invalid.append(commit["sha"][:12])
+
+          if invalid:
+              for sha in invalid:
+                  print(f"::error::Commit {sha} must have exactly one ZenTao trailer: "
+                        "ZenTao: ZT-STORY:1001 or ZenTao: ZT-BUG:2002.")
+              raise SystemExit(1)
+          print(f"Validated ZenTao work items on {len(commits)} commit(s).")
+          PY
