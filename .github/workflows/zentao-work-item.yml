@@ -36,21 +36,48 @@ jobs:
                   or commits[-1]["sha"] != pull["head"]["sha"]):
               raise SystemExit("Could not verify the exact PR commit list. Retry on the latest commit.")
 
+          marker_start = r"(?<![A-Za-z0-9_-])"
+          typed_marker = marker_start + r"ZenTao:[ \t]*ZT-(?:STORY|BUG):"
           work_item = re.compile(
-              r"(?<![A-Za-z0-9_-])ZenTao:[ \t]*ZT-(?:STORY|BUG):[1-9][0-9]*"
-              r"(?![A-Za-z_-]|\d|\.\d)",
+              typed_marker + r"[1-9][0-9]*(?![A-Za-z_-]|\d|\.\d)",
               re.IGNORECASE,
           )
-          invalid = [
-              commit["sha"][:12]
-              for commit in commits
-              if not work_item.search(commit["commit"]["message"])
-          ]
+          typed_prefix = re.compile(typed_marker, re.IGNORECASE)
+          marker_hint = re.compile(
+              marker_start + r"(?:ZenTao|Zento|ZT-STORY|ZT-BUG|story|bug)[ \t]*[:：]",
+              re.IGNORECASE,
+          )
+          examples = "需求用 ZenTao: ZT-STORY:1001，缺陷用 ZenTao: ZT-BUG:2002。"
+          failures = []
+          for commit in commits:
+              message = commit["commit"]["message"]
+              if work_item.search(message):
+                  continue
 
-          if invalid:
-              for sha in invalid:
-                  print(f"::error::Commit {sha} needs a ZenTao work-item marker: "
-                        "ZenTao: ZT-STORY:1001 or ZenTao: ZT-BUG:2002.")
+              if typed_prefix.search(message):
+                  title = "禅道编号无效"
+                  fix = "请在类型后用英文冒号紧接正整数，去掉 #、前导零和其他字符。"
+              elif marker_hint.search(message):
+                  title = "禅道标记格式有误"
+                  fix = "请使用 ZT-STORY 标记需求或 ZT-BUG 标记缺陷，并使用英文冒号。"
+              else:
+                  title = "缺少禅道标记"
+                  fix = "请在这条提交消息的任意位置添加有效的禅道标记。"
+              failures.append((commit["sha"], title, fix))
+
+          if failures:
+              print(f"有 {len(failures)} 条提交未通过禅道编号校验。{examples}")
+              server_url = os.environ["GITHUB_SERVER_URL"]
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                  summary.write(f"### {len(failures)} 条提交未通过禅道工作项校验\n\n")
+                  for sha, title, fix in failures:
+                      short_sha = sha[:12]
+                      print(f"::error title={title}::提交 {short_sha}。{fix} {examples}")
+                      summary.write(f"- [`{short_sha}`]({server_url}/{repository}/commit/{sha}) "
+                                    f"**{title}**。{fix}\n")
+                  summary.write("\n示例需求 `ZenTao: ZT-STORY:1001`，"
+                                "示例缺陷 `ZenTao: ZT-BUG:2002`。"
+                                "修正对应提交消息并重新推送后，GitHub 会重新检查。\n")
               raise SystemExit(1)
           print(f"Validated ZenTao work items on {len(commits)} commit(s).")
           PY
