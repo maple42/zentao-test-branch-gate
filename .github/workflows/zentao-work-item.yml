@@ -47,7 +47,11 @@ jobs:
               marker_start + r"(?:ZenTao|Zento|ZT-STORY|ZT-BUG|story|bug)[ \t]*[:：]",
               re.IGNORECASE,
           )
-          examples = "需求用 ZenTao: ZT-STORY:1001，缺陷用 ZenTao: ZT-BUG:2002。"
+          examples = (
+              "请填写当前分支实际关联的禅道需求编号或缺陷单号。"
+              "1001、2002 仅为格式示例。"
+              "需求用 ZenTao: ZT-STORY:1001，缺陷用 ZenTao: ZT-BUG:2002。"
+          )
           failures = []
           for commit in commits:
               message = commit["commit"]["message"]
@@ -56,7 +60,7 @@ jobs:
 
               if typed_prefix.search(message):
                   title = "禅道编号无效"
-                  fix = "请在类型后用英文冒号紧接正整数，去掉 #、前导零和其他字符。"
+                  fix = "请核对实际单号，在类型后的英文冒号后紧接正整数。"
               elif marker_hint.search(message):
                   title = "禅道标记格式有误"
                   fix = "请使用 ZT-STORY 标记需求或 ZT-BUG 标记缺陷，并使用英文冒号。"
@@ -75,8 +79,7 @@ jobs:
                       print(f"::error title={title}::提交 {short_sha}。{fix} {examples}")
                       summary.write(f"- [`{short_sha}`]({server_url}/{repository}/commit/{sha}) "
                                     f"**{title}**。{fix}\n")
-                  summary.write("\n示例需求 `ZenTao: ZT-STORY:1001`，"
-                                "示例缺陷 `ZenTao: ZT-BUG:2002`。"
+                  summary.write(f"\n{examples}\n\n"
                                 "修正对应提交消息并重新推送后，GitHub 会重新检查。\n")
               raise SystemExit(1)
           print(f"Validated ZenTao work items on {len(commits)} commit(s).")
