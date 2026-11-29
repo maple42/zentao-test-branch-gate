@@ -1,0 +1,13 @@
+{
+  "subject": {
+    "repository": "maple42/zentao-test-branch-gate",
+    "base": "test",
+    "pr": 8,
+    "head": "0c95572be26af5a10c2fdb812b7246eba7e17711",
+    "run_id": "46263482586",
+    "run_attempt": "1"
+  },
+  "results": {
+    "ZT-BUG:820003": "missing"
+  }
+}
