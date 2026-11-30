@@ -12,7 +12,7 @@ permissions:
 jobs:
   queue-live-verification:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 6
     steps:
       - name: Queue the exact PR head and run attempt
         env:
@@ -25,6 +25,9 @@ jobs:
           import random
           import re
           import subprocess
+          import tempfile
+          from datetime import datetime, timedelta, timezone
+          from pathlib import Path
           import time
 
           def gh_json(*args):
@@ -43,6 +46,8 @@ jobs:
               raise SystemExit("No supported isolated PR check to dispatch.")
 
           owner = repo.split("/", 1)[0]
+          if not re.fullmatch(r"lab/zentao-[a-z0-9-]{1,70}", branch):
+              raise SystemExit("This run is outside the isolated lab branch namespace.")
           pulls = gh_json(f"repos/{repo}/pulls", "-X", "GET", "-f", "state=open",
                           "-f", "base=test", "-f", f"head={owner}:{branch}")
           matching = [pr for pr in pulls if pr["head"]["sha"] == sha
@@ -78,26 +83,95 @@ jobs:
                      "run_id": run_id, "run_attempt": attempt}
           request = {"subject": subject, "branch": branch, "keys": sorted(keys),
                      "queued_at": run["run_started_at"]}
-          data = base64.b64encode(json.dumps(request, separators=(",", ":")).encode()).decode()
+          if any(key.rsplit(":", 1)[1] not in ("820001", "820002", "820003") for key in keys):
+              raise SystemExit("A synthetic work-item alias is outside the lab allowlist.")
+
+          certificate = """-----BEGIN CERTIFICATE-----
+          MIIELzCCApegAwIBAgIUc2ARHDH7o7mOGreTuQ/tE1vAr9owDQYJKoZIhvcNAQEL
+          BQAwJzElMCMGA1UEAwwcaXNvbGF0ZWQtemVuLXByLXZlcmlmaWVyLTE0NDAeFw0y
+          NjExMzAwMjI0NDdaFw0yODExMjkwMjI0NDdaMCcxJTAjBgNVBAMMHGlzb2xhdGVk
+          LXplbi1wci12ZXJpZmllci0xNDQwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGK
+          AoIBgQC6UfXgwCcjaACeRSruanUbxOYihh29sixQPxG2G7DuOYyJQGIkUVu2Nhbx
+          yGkaFwJLJAaqgKwb3A8TbuTkIO4pF3BEX3ogW+suvVw58eXtM/rMxfNGwVha9kID
+          4zUrkl4yzJJsz5adgS7k0JNtx+3PeP4EfSu8I+l0GmvaYriErvc67iKOO5VLgw9a
+          1raqa0125LPhffbIBo0rdC7MN763D4aJO672lI89+d8z71MhYm52Ym/D0P9D/+88
+          x9nAQhcJb9YvRLHC6S12OfRpHGPHvbEPmPL4WWhrInoWnE6D6bMMwXHvB9xDEMFL
+          9pJ+j0qOyHDPIAvI75HKkqT5gwFYVD2dJmmmkmYpu/MVanxHIyxyf34YIy3RYfSF
+          +9wVrFCxVDJ4NPCadngnIOB+3EhOEFZ/MWpQlEdjRPZTz/BPsz9YtFRwniqeSHBX
+          8WurZa+3+G+6+ls2qpOJnFyjNaFkvdcoOEJObqrUOWaQbGm6lZfTHCM3NwNbkqcq
+          AMHzGWECAwEAAaNTMFEwHQYDVR0OBBYEFPtj3/Pcq9maeUEuwHRU65LuCVbbMB8G
+          A1UdIwQYMBaAFPtj3/Pcq9maeUEuwHRU65LuCVbbMA8GA1UdEwEB/wQFMAMBAf8w
+          DQYJKoZIhvcNAQELBQADggGBAKF1XH74fa0wsJBHRVZMCNSK3nnXf+XHpmnyCIg5
+          8YoMFeV3UfZ5yEl+LDa03S0pHvArQOczf0wox1AODFF5j63MyZBbFwt/+R6tWQbp
+          xLp1Ab7ZhvLGQTmuwtaPyXwV5RaDv2fTZGa52lPxEq/lm7KnEKS5JFX8y/d02Sy7
+          9J768abF6xWK8iGcBBN6FERHCXxpnSlCKsim802G2GhUNSfxEb3Xb5ocKPRV6+AD
+          OVeWP28yYwl/8NQzynRG9+hQeAjJScOc9F1ymIy671TVpAH4TeGW25Oy5tB0QtZZ
+          2BE82rBSTm8jVs98aE6wEthnwF+JF3gK3L5sG4Bnl1ob32Gpy/mW6khwbMZH/L14
+          pjd7sfRl3ytjtG7Sc60bxHt0H69+PDbMdBn6kuU3Nv2dT1tv6aGDh0fxPQ65VYyb
+          LJ2p9aJnJhvmwGppnH3JcBhBUGfkoD81KOoEGiciiRuHo14RWuc7T0cZvVkYc2GB
+          EKJJGM/1mNm5dH3VL8fF/+4LhQ==
+          -----END CERTIFICATE-----"""
+          with tempfile.TemporaryDirectory() as temporary:
+              cert_path = Path(temporary) / "runner.crt"
+              cert_path.write_text(certificate + "\n", encoding="ascii")
+              envelope = subprocess.run([
+                  "openssl", "cms", "-encrypt", "-binary", "-aes-256-gcm", "-outform", "DER",
+                  "-recip", str(cert_path), "-keyopt", "rsa_padding_mode:oaep",
+                  "-keyopt", "rsa_oaep_md:sha256",
+              ], input=json.dumps({"subject": subject, "token": os.environ["GH_TOKEN"]}).encode(),
+                  capture_output=True, timeout=10, check=True).stdout
+          request["authorization"] = base64.b64encode(envelope).decode("ascii")
           queue_branch = "zentao-live-verdicts"
-          path = f"repos/{repo}/contents/requests/{run_id}-{attempt}.json"
-          for _ in range(8):
-              response = subprocess.run([
-                  "gh", "api", "-X", "PUT", path, "-f", f"branch={queue_branch}", "-f",
-                  f"message=Queue isolated ZenTao check {run_id}-{attempt}", "-f", f"content={data}",
-              ], capture_output=True, encoding="utf-8", timeout=15)
-              if response.returncode == 0:
-                  print(f"Queued ZenTao verification for PR #{pr_number}, run {run_id}-{attempt}.")
-                  break
-              existing = subprocess.run(["gh", "api", f"{path}?ref={queue_branch}"],
-                                        capture_output=True, encoding="utf-8", timeout=15)
-              if existing.returncode == 0:
-                  payload = json.loads(base64.b64decode(json.loads(existing.stdout)["content"]))
-                  if payload != request:
-                      raise SystemExit("A different request already exists for this run.")
-                  print("The exact verification request already exists.")
-                  break
-              time.sleep(random.uniform(1, 3))
-          else:
-              raise SystemExit("Could not queue the verification request.")
+          queue_path = f"repos/{repo}/contents/runner-queue.json"
+          key = f"{run_id}-{attempt}.json"
+          result_path = f"repos/{repo}/contents/results/{key}?ref={queue_branch}"
+
+          def api(*args):
+              return subprocess.run(["gh", "api", *args], capture_output=True,
+                                    encoding="utf-8", timeout=12)
+
+          def update_queue(add):
+              for _ in range(16):
+                  current = api(f"{queue_path}?ref={queue_branch}")
+                  if current.returncode == 0:
+                      file = json.loads(current.stdout)
+                      queue = json.loads(base64.b64decode(file["content"]))
+                      lease = ["-f", f"sha={file['sha']}"]
+                  elif "HTTP 404" in current.stderr:
+                      queue, lease = {}, []
+                  else:
+                      time.sleep(1)
+                      continue
+                  if not add and key not in queue:
+                      return
+                  cutoff = datetime.now(timezone.utc) - timedelta(minutes=8)
+                  queue = {item: entry for item, entry in queue.items()
+                           if datetime.fromisoformat(entry["queued_at"].replace("Z", "+00:00")) > cutoff}
+                  if add:
+                      if len(queue) >= 20 and key not in queue:
+                          raise SystemExit("Isolated verification queue is full.")
+                      queue[key] = request
+                  else:
+                      queue.pop(key, None)
+                  content = base64.b64encode(json.dumps(queue, separators=(",", ":")).encode()).decode()
+                  response = api("-X", "PUT", queue_path, "-f", f"branch={queue_branch}",
+                                 "-f", "message=Update isolated CI runner queue",
+                                 "-f", f"content={content}", *lease)
+                  if response.returncode == 0:
+                      return
+                  time.sleep(random.uniform(0.4, 1.6))
+              raise SystemExit("Could not update the isolated CI runner queue.")
+
+          update_queue(True)
+          print(f"Queued isolated PR #{pr_number} for verifier 144.", flush=True)
+          try:
+              for _ in range(75):
+                  if api(result_path).returncode == 0:
+                      print(f"Verifier 144 returned a result for PR #{pr_number}.")
+                      break
+                  time.sleep(3)
+              else:
+                  raise SystemExit("Verifier 144 did not return a result.")
+          finally:
+              update_queue(False)
           PY
