@@ -1,0 +1,1 @@
+{"results": {"ZT-BUG:820002": "matched", "ZT-STORY:820001": "matched"}, "subject": {"base": "test", "head": "e66f9782d9732b425b82912e2fea4c3d572e544a", "pr": 14, "repository": "maple42/zentao-test-branch-gate", "run_attempt": "1", "run_id": "46341232972"}}
